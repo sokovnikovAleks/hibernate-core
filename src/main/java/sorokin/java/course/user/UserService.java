@@ -2,54 +2,58 @@ package sorokin.java.course.user;
 
 import org.springframework.stereotype.Component;
 import sorokin.java.course.account.AccountService;
-import sorokin.java.course.user.User;
+import sorokin.java.course.helper.DatabaseHelper;
 
 import java.util.*;
 
 @Component
 public class UserService {
 
-    private int idCounter;
-    private final Map<Integer, User> userMap;
-    private final Set<String> takenLogins;
-    private final AccountService accountService;
+        private final DatabaseHelper databaseHelper;
+        private final AccountService accountService;
 
-    public UserService(AccountService accountService) {
-        this.idCounter = 0;
-        this.userMap = new HashMap<>();
-        this.takenLogins = new HashSet<>();
+    public UserService(DatabaseHelper databaseHelper, AccountService accountService) {
+        this.databaseHelper = databaseHelper;
         this.accountService = accountService;
     }
 
     public User createUser(String login) {
         String normalizedLogin = validateLogin(login);
-        if (takenLogins.contains(normalizedLogin)) {
+
+        if (existsByLogin(login)) {
             throw new IllegalArgumentException("User already exists with login=%s".formatted(normalizedLogin));
         }
 
-        idCounter++;
-        var user = new User(idCounter, normalizedLogin, new ArrayList<>());
-        var defaultAccount = accountService.createAccount(user);
-        user.getAccountList().add(defaultAccount);
+        User user = databaseHelper.runInTransaction(session -> {
+            User newUser = new User(login);
+            session.persist(newUser);
+            return newUser;
+        });
 
-        userMap.put(idCounter, user);
-        takenLogins.add(normalizedLogin);
+        accountService.createAccount(user);
+
         return user;
     }
 
-    public User findUserById(Integer id) {
+    public User findUserById(Long id) {
         if (id == null || id <= 0) {
             throw new IllegalArgumentException("user id must be > 0");
         }
-        var user = userMap.get(id);
+        var user = databaseHelper.runInSession(session -> {
+            return session.find(User.class, id);
+        });
         if (user == null) {
             throw new IllegalArgumentException("No such user with id=%s".formatted(id));
         }
-        return user;
+        return (User) user;
     }
 
     public List<User> findAll() {
-        return userMap.values().stream().toList();
+        String hql = "SELECT DISTINCT u FROM User u LEFT JOIN FETCH u.accounts";
+        List<User> users = databaseHelper.runInSession(session -> {
+            return session.createQuery(hql, User.class).getResultList();
+        });
+        return users;
     }
 
     private String validateLogin(String login) {
@@ -58,4 +62,16 @@ public class UserService {
         }
         return login.trim();
     }
+
+    private boolean existsByLogin(String login) {
+        return databaseHelper.runInSession(session -> {
+            String hql = "SELECT COUNT(u) FROM User u WHERE u.login = :login";
+
+            Long count = session.createQuery(hql, Long.class).setParameter("login", login).getSingleResult();
+
+            return count > 0;
+        });
+    }
+
+
 }
